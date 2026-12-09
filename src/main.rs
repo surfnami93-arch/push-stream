@@ -67,29 +67,30 @@ fn main() -> Result<(), semver::Error> {
             "Please enter the version when committing to GitHub (Press Enter to auto-fill): ",
         );
         let version: String;
-        if ver.trim().is_empty() {
+        // input() は既に trim 済みなので、空かどうかだけを見れば足りる
+        if ver.is_empty() {
             let output = Command::new(&git_path)
                 .arg("tag")
                 .arg("--sort=-version:refname")
                 .output()
                 .expect("tag取得中にエラーが発生しました");
-            if output.stdout.is_empty() {
-                /*
-                println!(
-                    "Since no version tag has been set, I'll match it to the version in Cargo.toml..."
-                );
-                version = owned.clone();
-                */
-                println!("Since no version number is specified on GitHub, it will be 0.1.0.");
-                version = "0.1.0".to_string();
-            } else {
-                let s: &str = std::str::from_utf8(&output.stdout)
-                    .expect("UTF-8 ではありません")
-                    .trim();
-                let s = s.replace("v", "");
-                let mut v = Version::parse(s.as_str())?;
-                v.patch += 1;
-                version = format!("{}", v);
+            // git tag は全タグを改行区切りで返す(新しい順)。
+            // バージョンとして読める最初のタグ(= 最新)を探す。
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let latest = stdout
+                .lines()
+                .map(|l| l.trim().trim_start_matches('v'))
+                .find_map(|l| Version::parse(l).ok());
+
+            match latest {
+                Some(mut v) => {
+                    v.patch += 1;
+                    version = v.to_string();
+                }
+                None => {
+                    println!("Since no version number is specified on GitHub, it will be 0.1.0.");
+                    version = "0.1.0".to_string();
+                }
             }
         } else {
             version = ver;
