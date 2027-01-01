@@ -1,554 +1,300 @@
 use semver::Version;
 use std::env;
-#[allow(unused_imports)]
+use std::error::Error;
 use std::fs;
-use std::io::Error;
-use std::io::ErrorKind;
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
-fn main() -> Result<(), semver::Error> {
-    let cmds = env::args().collect::<Vec<String>>();
-    let path = dir();
-    // cargo
-    /*
-    let r = input("Please enter the version (Press Enter to auto-fill): ");
-    let manifest_path = path.join("Cargo.toml");
-    let content = fs::read_to_string(&manifest_path);
-    let mut after_text = String::new();
-    let mut is_package = false;
-    let owned = String::new();
-    for line in content.unwrap().lines() {
-        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-        let out: String = if compact == "[package]" {
-            is_package = true;
-            line.to_string()
-        } else if compact.starts_with('[') {
-            is_package = false; // 別のセクションに入ったら終了
-            line.to_string()
-        } else if is_package && compact.starts_with("version=") {
-            if r.trim().is_empty() {
-                // タグが無い場合: Cargo.toml の version を上げる
-                let (_, after) = line.split_once('=').unwrap();
-                let mut v = Version::parse(after.trim().trim_matches('"'))?;
-                v.patch += 1;
-                format!("version = \"{}\"", v)
-            } else {
-                // タグがある場合: r をそのまま使う
-                format!("version = \"{}\"", r)
-            }
-        } else {
-            line.to_string()
-        };
-
-        after_text.push_str(&out);
-        after_text.push('\n');
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("エラー: {e}");
+        std::process::exit(1);
     }
-    std::fs::write(&manifest_path, after_text).unwrap();
-    let cargo_path = search_command("cargo").expect("Error: unknown cargo command");
-    println!("Building...");
-    excuting_exe(
-        &cargo_path,
-        vec![
-            "build".to_string(),
-            "--release".to_string(),
-            "--manifest-path".to_string(),
-            manifest_path.display().to_string().clone(),
-        ],
-    );
-    */
-    // git base
-    let git_path = search_command("git").unwrap();
-    let mut vt = false;
-    let mut re = false;
-    for com in cmds {
-        match com.as_str() {
-            "-v" => vt = true,
-            "-r" => {
+}
+
+fn run() -> Result<()> {
+    let mut vt = false; // -v: タグを付ける
+    let mut re = false; // -r: GitHub Release を作る（-v も有効になる）
+    let args = env::args().collect::<Vec<String>>();
+    for arg in args.iter().map(|s| s.as_str()).skip(1) {
+        match arg {
+            "-help" => {
+                println!(
+                    "-help   Displays help
+-v      Add a version tag.
+-r      Add it to a release using the GitHub CLI."
+                );
+                std::process::exit(0);
+            }
+            "-v" | "-V" => vt = true,
+            "-r" | "-R" => {
                 re = true;
-                vt = true
+                vt = true;
             }
-            _ => {}
+            other => return Err(format!("不明なオプションです: {other}").into()),
         }
     }
-    // if commit
-    if path.join(".git").exists() {
-        if re {
-            is_login();
-        }
-        // GitHub Push
-        let mut ver = String::new();
-        if vt {
-            ver = input(
-                "Please enter the version when committing to GitHub (Press Enter to auto-fill): ",
-            );
-        }
-        let mut version: String;
-        // input() は既に trim 済みなので、空かどうかだけを見れば足りる
-        if ver.is_empty() && vt {
-            version = next_version();
-        } else {
-            version = ver.clone();
-        }
-        let mut com = input("Enter a comment for your GitHub commit: ");
-        if com.trim().is_empty() && vt {
-            com = format!("release {}", version);
-        }
-        excuting_exe(&git_path, vec!["add".to_string(), ".".to_string()]);
-        excuting_exe(&git_path, vec!["commit".to_string(), "-m".to_string(), com]);
-        if vt {
-            excuting_exe(
-                &git_path,
-                vec![
-                    "tag".to_string(),
-                    "-a".to_string(),
-                    version.clone(),
-                    "-m".to_string(),
-                    version.clone(),
-                ],
-            );
-        }
 
-        excuting_exe(
-            &git_path,
-            vec![
-                "push".to_string(),
-                if vt {
-                    "--follow-tags".to_string()
-                } else {
-                    String::new()
-                },
-            ],
-        );
-        if re {
-            let is_release = match input("Please select either R (Release) or L (Latest) (Pressing Enter will select Latest): ").trim().to_lowercase().as_str() {
-                "r" => true,
-                _ => false,
-            };
-            if version.is_empty() {
-                version = input(
-                    "Please specify the version to include when pushing (If only “Enter” is used, it will match the tag version.): ",
-                );
-            }
-            if ver.is_empty() && vt {
-                version = get_version();
-            }
-            // タイトルとノートの設定
-            let mut title = input("Please enter a title (press Enter to auto-fill): ");
-            let note = input("Please enter your notes: ");
+    if re {
+        login()?;
+    }
 
-            if is_release {
-                if title.is_empty() {
-                    title = format!("Release {}", version);
-                }
-                excute_gh(vec![
-                    "release",
-                    "create",
-                    version.as_str(),
-                    "--title",
-                    title.as_str(),
-                    "--notes",
-                    note.as_str(),
-                    "--latest=false",
-                ]); // リリースの処理
-            } else {
-                if title.is_empty() {
-                    title = format!("Latest {}", version);
-                }
-                excute_gh(vec![
-                    "release",
-                    "create",
-                    format!("{}-beta", version).as_str(),
-                    "--title",
-                    title.as_str(),
-                    "--notes",
-                    note.as_str(),
-                ]); // ラテストの処理
-            }
-        }
+    let version = if Path::new(".git").exists() {
+        update_repo(vt)?
     } else {
-        if re {
-            is_login();
-        }
-        let link = input(
-            "・Set up a remote repository
-After setting up a repository on GitHub, please enter the link
-https://github.com/
-link: ",
-        );
-        // loop or version = owned;
+        new_repo(vt)?
+    };
 
-        // version = owned;
-        let mut version = String::new();
-        if vt {
-            version = input(
-                "Please enter the version when committing to GitHub(If the input is empty, the value will be 0.1.0): ",
-            );
-        }
-        let gitignore = input(
-            "Please select a .gitignore template (or enter your own if you're writing it from scratch).
-( Rust, Python, Node.js, TypeScript, Go, Java, Kotlin, C, C++, C#, .NET, Swift, iOS, PHP, Ruby, Rails)
-select: "
-        );
-        let content = select_gitignore(gitignore.as_str());
-        let content = content.as_str();
-        fs::write(path.join(".gitignore"), content).unwrap();
-        if version.trim().is_empty() && vt {
-            version = "0.1.0".to_string();
-        }
-        excuting_exe(&git_path, vec!["init".to_string()]);
-        excuting_exe(&git_path, vec!["add".to_string(), ".".to_string()]);
-        excuting_exe(
-            &git_path,
-            vec![
-                "commit".to_string(),
-                "-m".to_string(),
-                "Initial commit".to_string(),
-            ],
-        );
-        if vt {
-            excuting_exe(
-                &git_path,
-                vec![
-                    "tag".to_string(),
-                    "-a".to_string(),
-                    version.clone(),
-                    "-m".to_string(),
-                    version.clone(),
-                ],
-            );
-        }
-        excuting_exe(
-            &git_path,
-            vec![
-                "remote".to_string(),
-                "add".to_string(),
-                "origin".to_string(),
-                link,
-            ],
-        );
-        excuting_exe(
-            &git_path,
-            vec!["branch".to_string(), "-M".to_string(), "main".to_string()],
-        );
-        excuting_exe(&git_path, vec!["fetch".to_string(), "origin".to_string()]);
-        excuting_exe(
-            &git_path,
-            vec![
-                "push".to_string(),
-                "-u".to_string(),
-                "origin".to_string(),
-                "main".to_string(),
-                if vt {
-                    "--follow-tags".to_string()
-                } else {
-                    String::new()
-                },
-                "--force-with-lease".to_string(),
-            ],
-        );
-        excuting_exe(
-            &git_path,
-            vec!["push".to_string(), "origin".to_string(), version.clone()],
-        );
-        if re {
-            let is_release = match input("Please select either R (Release) or L (Latest) (Pressing Enter will select Latest): ").trim().to_lowercase().as_str() {
-                "r" => true,
-                _ => false,
-            };
-            if version.is_empty() {
-                version = input(
-                    "Please specify the version to include when pushing (If only “Enter” is used, it will match the tag version.): ",
-                );
-            }
-            if version.is_empty() {
-                version = get_version();
-            }
-            if version.is_empty() {
-                version = "0.1.0".to_string();
-            }
-            // タイトルとノートの設定
-            let mut title = input("Please enter a title (press Enter to auto-fill): ");
-            let note = input("Please enter your notes: ");
-
-            if is_release {
-                if title.is_empty() {
-                    title = format!("Release {}", version);
-                }
-                excute_gh(vec![
-                    "release",
-                    "create",
-                    version.as_str(),
-                    "--title",
-                    title.as_str(),
-                    "--notes",
-                    note.as_str(),
-                    "--latest=false",
-                ]); // リリースの処理
-            } else {
-                if title.is_empty() {
-                    title = format!("Latest {}", version);
-                }
-                excute_gh(vec![
-                    "release",
-                    "create",
-                    format!("{}-beta", version).as_str(),
-                    "--title",
-                    title.as_str(),
-                    "--notes",
-                    note.as_str(),
-                ]); // ラテストの処理
-            }
+    if re {
+        if let Some(version) = version {
+            release(&version)?;
         }
     }
     Ok(())
 }
 
-fn input(value: &str) -> String {
-    let mut input = String::new();
-
-    print!("{}", value);
-    io::stdout().flush().unwrap(); // ← これを追加
-
-    io::stdin().read_line(&mut input).expect("入力エラー");
-
-    input.trim().to_string()
-}
-
-fn dir() -> PathBuf {
-    match env::current_dir() {
-        Ok(path) => path,                             // 成功: PathBuf を取り出して返す
-        Err(e) => panic!("current_dir error: {}", e), // 失敗: panic
+/// 既存リポジトリ: commit → tag → push
+fn update_repo(vt: bool) -> Result<Option<String>> {
+    if !succeeds("git", &["symbolic-ref", "-q", "HEAD"])? {
+        return Err("detached HEAD です。`git switch main` などでブランチに戻ってください".into());
     }
-}
-fn excuting_exe(path: &std::path::Path, arguments: Vec<String>) {
-    Command::new(path)
-        .args(arguments)
-        .status()
-        .expect("起動できませんでした");
-}
-fn search_command(cmd_name: &str) -> std::io::Result<std::path::PathBuf> {
-    let path = std::env::var("PATH")
-        .unwrap_or_default()
-        .split(';')
-        .find_map(|dir| {
-            let candidate = std::path::Path::new(dir)
-                .join(cmd_name)
-                .with_extension("exe");
-            candidate.exists().then_some(candidate)
-        });
-
-    match path {
-        Some(p) => {
-            return Ok(p);
-        }
-        None => println!("cargo not install"),
+    if succeeds("git", &["rev-parse", "-q", "--verify", "MERGE_HEAD"])? {
+        return Err("マージが途中です。完了するか `git merge --abort` してください".into());
     }
-    return Err(Error::new(
-        ErrorKind::NotFound,
-        "Please install Cargo.
-            Since Rust Native is built on Cargo, it won't work without Cargo."
-            .to_string(),
-    ));
+
+    let version = if vt {
+        let v = input(
+            "Please enter the version when committing to GitHub (Press Enter to auto-fill): ",
+        )?;
+        let v = if v.is_empty() { next_version()? } else { v };
+        let tag_ref = format!("refs/tags/{v}");
+        if succeeds("git", &["rev-parse", "-q", "--verify", &tag_ref])? {
+            return Err(format!("タグ {v} はすでに存在します").into());
+        }
+        Some(v)
+    } else {
+        None
+    };
+
+    let mut comment = input("Enter a comment for your GitHub commit: ")?;
+    if comment.is_empty() {
+        comment = match &version {
+            Some(v) => format!("release {v}"),
+            None => "update".to_string(),
+        };
+    }
+
+    exec("git", &["add", "."])?;
+    commit_if_changed(&comment)?;
+
+    if let Some(v) = &version {
+        exec("git", &["tag", "-a", v, "-m", v])?;
+    }
+    // 拒否された場合はここで止まる（force push はしない）
+    exec("git", &["push", "-u", "origin", "HEAD"])?;
+    if let Some(v) = &version {
+        exec("git", &["push", "origin", v])?;
+    }
+    Ok(version)
 }
 
-fn select_gitignore(select: &str) -> String {
-    format!(
-        "{}\nstatus.txt",
-        match select {
-            "Rust" => {
-                "/target/
-**/*.rs.bk"
-            }
-            "Python" => {
-                "__pycache__/
-*.py[cod]
-.venv/
-venv/
-env/
-*.egg-info/
-dist/
-build/
-.pytest_cache/
-.ipynb_checkpoints/
-.env"
-            }
-            "Node.js" | "Next.js" => {
-                "node_modules/
-dist/
-build/
-.env
-.env.local
-npm-debug.log*
-yarn-error.log*
-*.tsbuildinfo
-.next/
-.nuxt/
-coverage/"
-            }
-            "Go" => {
-                "/bin/
-*.exe
-*.test
-*.out
-vendor/
-go.work
-.env"
-            }
-            "Java" | "Kotlin" => {
-                "*.class
-*.jar
-*.war
-target/
-build/
-.gradle/
-out/
-.idea/
-*.iml
-hs_err_pid*"
-            }
-            "C" | "C++" => {
-                "*.o
-*.obj
-*.a
-*.lib
-*.so
-*.dll
-*.exe
-*.out
-build/
-cmake-build-*/
-CMakeCache.txt
-CMakeFiles/
-compile_commands.json"
-            }
-            "C#" | ".NET" => {
-                "bin/
-obj/
-*.user
-*.suo
-.vs/
-*.nupkg
-packages/
-TestResults/"
-            }
-            "Swift" | "iOS" => {
-                ".DS_Store
-build/
-DerivedData/
-*.xcuserstate
-xcuserdata/
-.build/
-Pods/
-*.ipa
-*.dSYM.zip"
-            }
-            "PHP" => {
-                "/vendor/
-.env
-composer.phar
-*.log
-/storage/*.key
-.phpunit.result.cache"
-            }
-            "Ruby" | "Rails" => {
-                "*.gem
-.bundle/
-vendor/bundle/
-log/
-tmp/
-.env
-/public/assets
-/node_modules/
-coverage/"
-            }
-            _ => select,
-        }
+/// 新規リポジトリ: init → commit → (GitHub側を取り込む) → tag → push
+fn new_repo(vt: bool) -> Result<Option<String>> {
+    let link = input(
+        "・Set up a remote repository
+After setting up a repository on GitHub, please enter the link
+https://github.com/
+link: ",
+    )?;
+    if link.is_empty() {
+        return Err("リンクが入力されていません".into());
+    }
+    let url = if link.starts_with("https://") || link.starts_with("git@") {
+        link
+    } else {
+        format!("https://github.com/{link}")
+    };
+
+    let version = if vt {
+        let v = input("Please enter the version when committing to GitHub (If empty, 0.1.0): ")?;
+        Some(if v.is_empty() { "0.1.0".to_string() } else { v })
+    } else {
+        None
+    };
+
+    // 既存の .gitignore は上書きしない
+    if !Path::new(".gitignore").exists() {
+        let select = input(
+            "Please select a .gitignore template (or enter your own).
+( Rust, Python, Node.js, TypeScript, Go, Java, Kotlin, C, C++, C#, .NET, Swift, iOS, PHP, Ruby, Rails)
+select: ",
+        )?;
+        fs::write(".gitignore", format!("{}\n", select_gitignore(&select)))?;
+    }
+
+    exec("git", &["init"])?;
+    exec("git", &["add", "."])?;
+    commit_if_changed("Initial commit")?;
+    exec("git", &["branch", "-M", "main"])?;
+    exec("git", &["remote", "add", "origin", &url])?;
+
+    // GitHubに main があれば先に取り込む
+    if succeeds(
+        "git",
+        &["ls-remote", "--exit-code", "--heads", "origin", "main"],
+    )? {
+        exec("git", &["pull", "--rebase", "origin", "main"])?;
+    }
+
+    if let Some(v) = &version {
+        exec("git", &["tag", "-a", v, "-m", v])?;
+    }
+    exec("git", &["push", "-u", "origin", "main"])?;
+    if let Some(v) = &version {
+        exec("git", &["push", "origin", v])?;
+    }
+    Ok(version)
+}
+
+/// R: Latestにしない / L(Enter): Latestにする
+fn release(version: &str) -> Result<()> {
+    let kind = input("Please select either R (Release) or L (Latest) (Enter = Latest): ")?;
+    let is_release = kind.eq_ignore_ascii_case("r");
+
+    let mut title = input("Please enter a title (press Enter to auto-fill): ")?;
+    if title.is_empty() {
+        let label = if is_release { "Release" } else { "Latest" };
+        title = format!("{label} {version}");
+    }
+    let note = input("Please enter your notes: ")?;
+    let latest = if is_release {
+        "--latest=false"
+    } else {
+        "--latest"
+    };
+
+    exec(
+        "gh",
+        &[
+            "release",
+            "create",
+            version,
+            "--verify-tag",
+            "--title",
+            &title,
+            "--notes",
+            &note,
+            latest,
+        ],
     )
 }
 
-fn excute_gh(com: Vec<&str>) {
-    let gh_path = match search_command("gh") {
-        Err(_) => {
-            panic!("command: gh(GitHub Cli) install github cli: https://cli.github.com/");
-        }
-        Ok(a) => a,
-    };
-    let com = com.iter().map(|s| s.to_string()).collect();
-    excuting_exe(gh_path.as_path(), com);
-}
-
-fn is_login() {
-    if !is_login_file() {
-        println!("GitHub CLI auth");
-        println!(
-            "After copying a code like AF0F-81CA, press Enter, then enter that code on GitHub to connect."
-        );
-        println!("Please follow the instructions on the website.");
-        excute_gh(vec![
+fn login() -> Result<()> {
+    if succeeds("gh", &["auth", "status", "--hostname", "github.com"])? {
+        return Ok(());
+    }
+    println!("GitHub CLI auth");
+    exec(
+        "gh",
+        &[
             "auth",
-            "setup-git",
-            "--hostname",
+            "login",
+            "-h",
             "github.com",
-            "--force",
-        ]);
-        excute_gh(vec!["auth", "login", "-c", "-p", "https", "-w"]);
-        fs::File::create(dir().join("status.txt")).unwrap();
+            "-p",
+            "https",
+            "-w",
+            "-c",
+        ],
+    )?;
+    exec("gh", &["auth", "setup-git", "--hostname", "github.com"])
+}
+
+fn input(message: &str) -> Result<String> {
+    print!("{message}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+/// コマンドを実行し、失敗したらエラーにする
+fn exec(program: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .map_err(|e| format!("{program} を起動できません: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("失敗しました: {program} {}", args.join(" ")).into())
     }
 }
 
-fn is_login_file() -> bool {
-    dir().join("status.txt").exists()
+/// 確認用: 出力を表示せず、成功かどうかだけ返す
+fn succeeds(program: &str, args: &[&str]) -> Result<bool> {
+    let status = Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{program} を起動できません: {e}"))?;
+    Ok(status.success())
 }
-fn next_version() -> String {
-    let git_path = search_command("git").unwrap();
-    let version: String;
-    let output = Command::new(&git_path)
-        .arg("tag")
-        .arg("--sort=-version:refname")
-        .output()
-        .expect("tag取得中にエラーが発生しました");
-    // git tag は全タグを改行区切りで返す(新しい順)。
-    // バージョンとして読める最初のタグ(= 最新)を探す。
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let latest = stdout
-        .lines()
-        .map(|l| l.trim().trim_start_matches('v'))
-        .find_map(|l| Version::parse(l).ok());
 
-    match latest {
-        Some(mut v) => {
-            v.patch += 1;
-            version = v.to_string();
-        }
-        None => {
-            println!("Since the tag didn't include a version number, I'm setting it to 0.1.0");
-            version = "0.1.0".to_string();
-        }
+fn commit_if_changed(message: &str) -> Result<()> {
+    if succeeds("git", &["diff", "--cached", "--quiet"])? {
+        println!("コミットする変更はありません");
+        Ok(())
+    } else {
+        exec("git", &["commit", "-m", message])
     }
-    version
 }
 
-fn get_version() -> String {
-    let git_path = search_command("git").unwrap();
-    let output = Command::new(&git_path)
-        .arg("tag")
-        .arg("--sort=-version:refname")
-        .output()
-        .expect("tag取得中にエラーが発生しました");
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let latest = stdout
+/// 一番大きいバージョンのタグのパッチ番号を1つ上げる
+fn next_version() -> Result<String> {
+    let output = Command::new("git").arg("tag").output()?;
+    if !output.status.success() {
+        return Err("タグを取得できませんでした".into());
+    }
+    let latest = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|l| l.trim().trim_start_matches('v'))
-        .find_map(|l| Version::parse(l).ok());
-    match latest {
-        Some(v) => v.to_string(),
-        None => {
-            println!("Since the tag didn't include a version number, I'm setting it to 0.1.0");
-            "0.1.0".to_string()
+        .filter_map(|l| Version::parse(l.trim().trim_start_matches('v')).ok())
+        .max();
+
+    Ok(match latest {
+        Some(v) => Version::new(v.major, v.minor, v.patch + 1).to_string(),
+        None => "0.1.0".to_string(),
+    })
+}
+
+fn select_gitignore(select: &str) -> &str {
+    match select {
+        "Rust" => "/target/\n**/*.rs.bk",
+        "Python" => {
+            "__pycache__/\n*.py[cod]\n.venv/\nvenv/\nenv/\n*.egg-info/\ndist/\nbuild/\n.pytest_cache/\n.ipynb_checkpoints/\n.env"
         }
+        "Node.js" | "Next.js" | "TypeScript" => {
+            "node_modules/\ndist/\nbuild/\n.env\n.env.local\nnpm-debug.log*\nyarn-error.log*\n*.tsbuildinfo\n.next/\n.nuxt/\ncoverage/"
+        }
+        "Go" => "/bin/\n*.exe\n*.test\n*.out\nvendor/\ngo.work\n.env",
+        "Java" | "Kotlin" => {
+            "*.class\n*.jar\n*.war\ntarget/\nbuild/\n.gradle/\nout/\n.idea/\n*.iml\nhs_err_pid*"
+        }
+        "C" | "C++" => {
+            "*.o\n*.obj\n*.a\n*.lib\n*.so\n*.dll\n*.exe\n*.out\nbuild/\ncmake-build-*/\nCMakeCache.txt\nCMakeFiles/\ncompile_commands.json"
+        }
+        "C#" | ".NET" => "bin/\nobj/\n*.user\n*.suo\n.vs/\n*.nupkg\npackages/\nTestResults/",
+        "Swift" | "iOS" => {
+            ".DS_Store\nbuild/\nDerivedData/\n*.xcuserstate\nxcuserdata/\n.build/\nPods/\n*.ipa\n*.dSYM.zip"
+        }
+        "PHP" => "/vendor/\n.env\ncomposer.phar\n*.log\n/storage/*.key\n.phpunit.result.cache",
+        "Ruby" | "Rails" => {
+            "*.gem\n.bundle/\nvendor/bundle/\nlog/\ntmp/\n.env\n/public/assets\n/node_modules/\ncoverage/"
+        }
+        _ => select,
     }
 }
