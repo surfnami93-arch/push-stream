@@ -65,6 +65,10 @@ fn update_repo(vt: bool) -> Result<Option<String>> {
         return Err("マージが途中です。完了するか `git merge --abort` してください".into());
     }
 
+    if vt {
+        exec("git", &["fetch", "origin", "--tags"])?;
+    }
+
     let version = if vt {
         let v = input(
             "Please enter the version when committing to GitHub (Press Enter to auto-fill): ",
@@ -89,6 +93,7 @@ fn update_repo(vt: bool) -> Result<Option<String>> {
 
     exec("git", &["add", "."])?;
     commit_if_changed(&comment)?;
+    sync_with_remote()?;
 
     if let Some(v) = &version {
         exec("git", &["tag", "-a", v, "-m", v])?;
@@ -142,12 +147,7 @@ select: ",
     exec("git", &["remote", "add", "origin", &url])?;
 
     // GitHubに main があれば先に取り込む
-    if succeeds(
-        "git",
-        &["ls-remote", "--exit-code", "--heads", "origin", "main"],
-    )? {
-        exec("git", &["pull", "--rebase", "origin", "main"])?;
-    }
+    sync_with_remote()?;
 
     if let Some(v) = &version {
         exec("git", &["tag", "-a", v, "-m", v])?;
@@ -297,4 +297,37 @@ fn select_gitignore(select: &str) -> &str {
         }
         _ => select,
     }
+}
+
+/// 今いるブランチ名を取得する
+fn current_branch() -> Result<String> {
+    let output = Command::new("git")
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .output()?;
+    if !output.status.success() {
+        return Err("ブランチ名を取得できませんでした".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// リモートに同名ブランチがあれば、そのコミットを取り込む
+fn sync_with_remote() -> Result<()> {
+    let branch = current_branch()?;
+    let branch_ref = format!("refs/heads/{branch}");
+    if !succeeds(
+        "git",
+        &["ls-remote", "--exit-code", "--heads", "origin", &branch_ref],
+    )? {
+        return Ok(()); // 初回pushなど
+    }
+
+    if let Err(e) = exec("git", &["pull", "--rebase=merges", "origin", &branch]) {
+        // 途中状態を残さない（ローカルのコミットは残る）
+        succeeds("git", &["rebase", "--abort"])?;
+        return Err(format!(
+            "{e}\nリモートの取り込みに失敗しました。競合した場合は `git pull --rebase origin {branch}` を実行して手動で解決してください"
+        )
+        .into());
+    }
+    Ok(())
 }
